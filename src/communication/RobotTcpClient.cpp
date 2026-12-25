@@ -484,6 +484,17 @@ bool RobotTcpClient::requestCameraList()
     return sendMessage(HostProtocol::makeCameraListRequest(nextSequence()));
 }
 
+bool RobotTcpClient::requestCameraStream(int cameraId, const QString &action)
+{
+    if (!isConnected()) {
+        return false;
+    }
+    if (m_controlV2) {
+        return m_session.requestCameraStream(cameraId, action);
+    }
+    return false;
+}
+
 QString RobotTcpClient::getConnectionStatus() const
 {
     if (isConnected()) {
@@ -1200,6 +1211,9 @@ void RobotTcpClient::processLegacyMessage(const QJsonObject &msg, qint64 receive
     } else if (msgType == "param_response"
                || msgType == "protocol_error"
                || msgType == "service_call_result"
+               || msgType == "vision_monitor_result"
+               || msgType == "vision_detection"
+               || msgType == "obstacle_warning"
                || msgType == "hello" || msgType == "capabilities"
                || msgType == "arm_named_targets"
                || msgType == "moveit_named_targets"

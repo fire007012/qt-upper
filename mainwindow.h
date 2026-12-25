@@ -145,6 +145,9 @@ private:
     QListWidget* m_armActionList = nullptr;
     QPushButton* m_executeArmActionButton = nullptr;
     QPushButton* m_refreshArmActionButton = nullptr;
+    QList<QPushButton*> m_monitorButtons;
+    QLabel* m_monitorStatusLabel = nullptr;
+    qint64 m_lastVisionLogMs = 0;
     QPushButton* m_operatorControlButton = nullptr;
     QPushButton* m_operationsControlButton = nullptr;
     QLabel* m_controlPermissionLabel = nullptr;

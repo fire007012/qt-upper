@@ -64,6 +64,7 @@ public:
     bool sendEndEffectorControl(float x, float y, float z, float roll, float pitch, float yaw);
     bool requestBridgeSync(const QString &reason);
     bool requestCameraList();
+    bool requestCameraStream(int cameraId, const QString &action);
 
     // TCP连接管理（供UI层对话框使用）
     bool connectToROS(const QString &host, quint16 port, const QString &robotId = QStringLiteral("robot24"));

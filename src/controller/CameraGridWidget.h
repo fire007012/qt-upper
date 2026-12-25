@@ -29,6 +29,7 @@ public:
 
 signals:
     void cameraListRefreshRequested();
+    void cameraStreamActionRequested(int cameraId, const QString &action);
 
 private slots:
     void selectCamera(int cameraId);

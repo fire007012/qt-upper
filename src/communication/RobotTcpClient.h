@@ -69,6 +69,7 @@ public:
     bool sendControlCommand(const Command &command);
     bool requestBridgeSync(const QString &reason);
     bool requestCameraList();
+    bool requestCameraStream(int cameraId, const QString &action);
 
     // 状态查询
     QString getConnectionStatus() const;

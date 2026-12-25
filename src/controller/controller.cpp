@@ -210,6 +210,16 @@ bool Controller::requestCameraList()
     return m_tcpClient->requestCameraList();
 }
 
+bool Controller::requestCameraStream(int cameraId, const QString &action)
+{
+    if (!m_tcpClient || !m_tcpClient->isConnected()) {
+        qWarning() << "TCP not connected, cannot request camera stream";
+        return false;
+    }
+
+    return m_tcpClient->requestCameraStream(cameraId, action);
+}
+
 // ==================== TCP连接管理（供UI层对话框使用） ====================
 
 bool Controller::connectManagedBridge(const QString &host, quint16 port, int protocolVersion, const QString &robotId)
@@ -342,6 +352,13 @@ void Controller::onTcpError(const QString &error)
 
 void Controller::onTcpMotorStateReceived(const Communication::MotorState &state)
 {
+    m_stateStore->observe("motor_state", QJsonObject{
+        {"leg0", state.joints[0].position / 1000.0},
+        {"leg1", state.joints[1].position / 1000.0},
+        {"leg2", state.joints[2].position / 1000.0},
+        {"leg3", state.joints[3].position / 1000.0},
+        {"executor", state.executor_position / 1000.0},
+    }, 3000);
     emit motorStateReceived(state);
 }
 

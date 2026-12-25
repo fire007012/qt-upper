@@ -76,7 +76,7 @@ void ControlSession::begin(const QString &robotId, const QString &endpoint, bool
     auto caps = QJsonArray::fromStringList(ControlProtocol::capabilities());
     QJsonObject hello{{"robot_id", m_robot}, {"role", m_role}};
     if (m_presetAware) { caps.append("motion_presets_v1"); if (m_role == "control") hello["presets"] = m_desiredPresets; }
-    caps.append("speed_level_v1"); caps.append("latched_global_stop_v1");
+    caps.append("speed_level_v1"); caps.append("latched_global_stop_v1"); caps.append("vision_monitor_v1");
     m_speedControl = discovery["speed_control"].toObject();
     hello["capabilities"] = caps; send("control_hello", hello);
 }
@@ -417,10 +417,14 @@ void ControlSession::restore()
         && document.isObject() && records.size() <= 64;
     for (auto it = records.begin(); m_journalHealthy && it != records.end(); ++it) {
         auto record = it.value().toObject();
+        const bool isCameraReq = record["request_type"] == QJsonValue("camera_stream_request");
+        const bool isSystemReq = record["request_type"] == QJsonValue("system_command")
+            && (ControlProtocol::supportsSystemCommand(record["command"].toString())
+                || ControlProtocol::isVisionMonitorCommand(record["command"].toString()));
         m_journalHealthy = !it.key().isEmpty() && record["robot_id"] == QJsonValue(m_robot)
-            && record["request_id"] == QJsonValue(it.key()) && record["request_type"] == QJsonValue("system_command")
+            && record["request_id"] == QJsonValue(it.key())
+            && (isSystemReq || isCameraReq)
             && record["params"].isObject()
-            && ControlProtocol::supportsSystemCommand(record["command"].toString())
             && QStringList{"awaiting_response","accepted","running","succeeded","failed","result_unknown"}.contains(record["state"].toString())
             && (record["operation_id"].isNull() || ControlProtocol::operation(record, m_robot));
         if (!m_journalHealthy) break;
@@ -462,11 +466,24 @@ void ControlSession::advanceSpeed()
 }
 bool ControlSession::command(const QString &command, QJsonObject params)
 {
-    if (m_speedTarget) {
+    const bool isVisionCmd = ControlProtocol::isVisionMonitorCommand(command);
+    if (m_speedTarget && !isVisionCmd) {
         if (!QStringList{"halt","disable","shutdown"}.contains(command)) return false;
         m_speedTarget = 0;
     }
-    if (!ControlProtocol::supportsSystemCommand(command)) { notify("COMMAND_UNAVAILABLE",ControlProtocol::unsupportedCommandReason(command)); return false; }
+    if (isVisionCmd) {
+        if (!m_capabilities.contains("vision_monitor_v1")) {
+            notify("COMMAND_UNAVAILABLE", ControlProtocol::unsupportedCommandReason(command));
+            return false;
+        }
+        if (!params.isEmpty()) {
+            notify("PARAMS", QStringLiteral("视觉监测命令不接受自定义参数。"));
+            return false;
+        }
+    } else if (!ControlProtocol::supportsSystemCommand(command)) {
+        notify("COMMAND_UNAVAILABLE", ControlProtocol::unsupportedCommandReason(command));
+        return false;
+    }
     if (command == "set_speed_level") {
         const auto level = params["level"];
         if (!m_capabilities.contains("speed_level_v1") || params.size() != 1 || !finiteNumber(level, 1, 5)
@@ -496,7 +513,9 @@ bool ControlSession::command(const QString &command, QJsonObject params)
         }
         if (busy()) { notify("OPERATIONS_BUSY"); return false; }
     }
-    if (!ready() || !m_journalHealthy || !m_operationsAuthorized || !ControlProtocol::supportsSystemCommand(command)
+    if (!ready() || !m_journalHealthy
+        || (!isVisionCmd && !m_operationsAuthorized)
+        || (!isVisionCmd && !ControlProtocol::supportsSystemCommand(command))
         || (command == "move_arm_named_target" && (!m_motionAuthorized || !m_permitted))) return false;
     for (auto it = m_records.begin(); it != m_records.end(); ++it) {
         if (it.value().toObject()["state"] == QJsonValue("result_unknown") && !it.value().toObject()["unknown_acknowledged"].toBool()
@@ -529,9 +548,26 @@ bool ControlSession::command(const QString &command, QJsonObject params)
     if (command == "set_speed_level") { m_speedRequest = id; m_speedStatusAfter = -1; }
     m_records[id] = record; m_operationOrder.append(id);
     if (!persist()) { m_records.remove(id); m_operationOrder.removeOne(id); return false; }
-    // Pause before the transport can deliver synchronous replies.
-    revoke("OPERATION_REAUTHORIZATION", false);
+    // Pause before the transport can deliver synchronous replies (vision monitoring never alters motion authorization).
+    if (!isVisionCmd) revoke("OPERATION_REAUTHORIZATION", false);
     const auto sent = send("system_command", {{"command", command}, {"params", params}}, true, false, id);
+    if (sent.isEmpty()) { m_records.remove(id); m_operationOrder.removeOne(id); persist(); return false; }
+    emit event({{"type", "control_operation"}, {"operation", ControlProtocol::redact(record)}});
+    emit changed(); return true;
+}
+bool ControlSession::requestCameraStream(int cameraId, const QString &action)
+{
+    if (!ready() || !m_journalHealthy || m_role != "control" || cameraId < 0 || cameraId >= 8
+        || !QStringList{"start", "stop", "restart"}.contains(action)) return false;
+    if (m_pending.size() >= 30) return false;
+    const QJsonObject params{{"camera_id", cameraId}, {"action", action}};
+    const auto id = QStringLiteral("control-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QJsonObject record{{"request_id", id}, {"robot_id", m_robot}, {"request_type", "camera_stream_request"},
+        {"command", QJsonValue(QJsonValue::Null)}, {"params", params}, {"state", "awaiting_response"},
+        {"operation_id", QJsonValue(QJsonValue::Null)}, {"created_at", QDateTime::currentSecsSinceEpoch()}};
+    m_records[id] = record; m_operationOrder.append(id);
+    if (!persist()) { m_records.remove(id); m_operationOrder.removeOne(id); return false; }
+    const auto sent = send("camera_stream_request", {{"params", params}}, true, false, id);
     if (sent.isEmpty()) { m_records.remove(id); m_operationOrder.removeOne(id); persist(); return false; }
     emit event({{"type", "control_operation"}, {"operation", ControlProtocol::redact(record)}});
     emit changed(); return true;
@@ -787,7 +823,7 @@ QJsonObject ControlSession::diagnostics() const {
     QString speedState = m_speedTarget ? QStringLiteral("等待新中立输入与操作授权") : speed["state"].toString();
     if (!speedPending && speedState == "succeeded") speedState = ready()
         && m_status["speed_level"] == speed["params"].toObject()["level"] ? QStringLiteral("换档成功，实际档位已读回；待重新授权") : QStringLiteral("换档操作成功，实际档位尚未确认");
-    return {{"emergency_intent_latched",m_stopIntent}, {"speed_change_state",speedState}, {"speed_level_supported",m_capabilities.contains("speed_level_v1")}, {"global_stop_supported",m_capabilities.contains("latched_global_stop_v1")}, {"speed_control",m_speedControl}, {"speed_change_pending",speedPending}, {"endpoint",m_endpoint}, {"connection_id",m_connectionId}, {"motion_presets_supported", m_presetAware}, {"pending_presets", m_desiredPresets}, {"selected_presets", m_selectedPresets}, {"selected_groups", m_selectedGroups}, {"preset_flow_active", m_flow}, {"preset_flow_phase", m_flowPhase}, {"role",m_role}, {"protocol_version", 2}, {"robot_id", m_robot}, {"build_version", m_build}, {"negotiated", negotiated()},
+    return {{"emergency_intent_latched",m_stopIntent}, {"speed_change_state",speedState}, {"speed_level_supported",m_capabilities.contains("speed_level_v1")}, {"global_stop_supported",m_capabilities.contains("latched_global_stop_v1")}, {"vision_monitor_supported",m_capabilities.contains("vision_monitor_v1")}, {"speed_control",m_speedControl}, {"speed_change_pending",speedPending}, {"endpoint",m_endpoint}, {"connection_id",m_connectionId}, {"motion_presets_supported", m_presetAware}, {"pending_presets", m_desiredPresets}, {"selected_presets", m_selectedPresets}, {"selected_groups", m_selectedGroups}, {"preset_flow_active", m_flow}, {"preset_flow_phase", m_flowPhase}, {"role",m_role}, {"protocol_version", 2}, {"robot_id", m_robot}, {"build_version", m_build}, {"negotiated", negotiated()},
         {"ready", ready()}, {"epoch", m_epoch}, {"token_valid", tokenValid()}, {"motion_authorized", m_motionAuthorized},
         {"operations_authorized", m_operationsAuthorized}, {"journal_healthy", m_journalHealthy}, {"motion_permitted", ready() && m_permitted},
         {"emergency_active", m_emergency}, {"pending_requests", m_pending.size()}, {"last_rtt_ms", m_lastRtt},

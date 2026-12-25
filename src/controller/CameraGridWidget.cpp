@@ -32,6 +32,8 @@ CameraGridWidget::CameraGridWidget(QWidget *parent)
 
     m_gridButton = new QPushButton("网格", this);
     m_focusButton = new QPushButton("单路", this);
+    auto *startStreamButton = new QPushButton("启动该路", this);
+    auto *stopStreamButton = new QPushButton("停止该路", this);
     auto *refreshButton = new QPushButton("刷新源", this);
     auto *fullscreenButton = new QPushButton("区域全屏", this);
 
@@ -39,6 +41,8 @@ CameraGridWidget::CameraGridWidget(QWidget *parent)
     toolbar->addWidget(m_cameraSelector, 1);
     toolbar->addWidget(m_gridButton);
     toolbar->addWidget(m_focusButton);
+    toolbar->addWidget(startStreamButton);
+    toolbar->addWidget(stopStreamButton);
     toolbar->addWidget(refreshButton);
     toolbar->addStretch();
     toolbar->addWidget(fullscreenButton);
@@ -68,6 +72,12 @@ CameraGridWidget::CameraGridWidget(QWidget *parent)
     connect(m_gridButton, &QPushButton::clicked, this, &CameraGridWidget::showGridMode);
     connect(m_focusButton, &QPushButton::clicked, this, &CameraGridWidget::showFocusMode);
     connect(fullscreenButton, &QPushButton::clicked, this, &CameraGridWidget::showFocusMode);
+    connect(startStreamButton, &QPushButton::clicked, this, [this]() {
+        emit cameraStreamActionRequested(m_selectedCameraId, QStringLiteral("start"));
+    });
+    connect(stopStreamButton, &QPushButton::clicked, this, [this]() {
+        emit cameraStreamActionRequested(m_selectedCameraId, QStringLiteral("stop"));
+    });
     connect(refreshButton, &QPushButton::clicked, this, &CameraGridWidget::cameraListRefreshRequested);
 
     updateModeButtons();

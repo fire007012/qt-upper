@@ -206,6 +206,29 @@ MainWindow::MainWindow(QWidget *parent)
             if (m_refreshArmActionButton) m_refreshArmActionButton->setEnabled(arm);
             if (m_executeArmActionButton && !arm) m_executeArmActionButton->setEnabled(false);
         }
+        const bool visionReady = diagnostics["ready"].toBool() && diagnostics["vision_monitor_supported"].toBool();
+        for (auto *button : m_monitorButtons) {
+            button->setEnabled(visionReady);
+            button->setToolTip(visionReady
+                ? QStringLiteral("通过控制 v2 异步切换视觉监测模式（不影响运动控制与急停状态）")
+                : Communication::ControlProtocol::unsupportedCommandReason(QStringLiteral("thermal_monitor")));
+        }
+        if (m_monitorStatusLabel) {
+            if (!visionReady) {
+                m_monitorStatusLabel->setText(diagnostics["negotiated"].toBool()
+                    ? QStringLiteral("当前下位机未声明视觉监测接口（vision_monitor_v1）")
+                    : QStringLiteral("等待连接并协商视觉监测接口…"));
+            } else {
+                const auto vision = actual["vision_monitor"].toObject();
+                const QString activeMode = vision["active_mode"].toString(QStringLiteral("none"));
+                const QString lastError = vision["last_error"].toString();
+                if (!lastError.isEmpty()) {
+                    m_monitorStatusLabel->setText(QStringLiteral("视觉状态：%1（异常：%2）").arg(activeMode, lastError.left(48)));
+                } else {
+                    m_monitorStatusLabel->setText(QStringLiteral("视觉监测当前模式：%1").arg(activeMode == QStringLiteral("none") ? QStringLiteral("未开启") : activeMode));
+                }
+            }
+        }
     });
     presetTimer->start();
 
@@ -387,6 +410,15 @@ void MainWindow::setupDisplayLayout()
             addCommand("[视频] 已请求刷新视频源列表");
         }
     });
+    connect(m_cameraGridWidget, &CameraGridWidget::cameraStreamActionRequested,
+            this, [this](int cameraId, const QString &action) {
+        const QString label = action == QStringLiteral("start") ? QStringLiteral("启动") : QStringLiteral("停止");
+        if (m_controller && m_controller->requestCameraStream(cameraId, action)) {
+            addCommand(QString("[视频] 已提交摄像头%1 %2推流请求").arg(cameraId + 1).arg(label));
+        } else {
+            addError(QString("[视频] 摄像头%1 %2推流请求未提交，请确认控制会话已就绪").arg(cameraId + 1).arg(label));
+        }
+    });
 
     m_motorRuntimeWidget = ui->motorRuntimeWidget;
     m_controlPanel = ui->controlPanelWidget;
@@ -529,12 +561,15 @@ void MainWindow::setupBottomActionPanel()
     monitorLayout->addWidget(dangerButton, 0, 2);
     monitorLayout->addWidget(qrCodeButton, 1, 0);
     monitorLayout->addWidget(resetMonitorButton, 1, 1);
-    for (auto *button : {thermalButton,dynamicButton,dangerButton,qrCodeButton,resetMonitorButton}) {
+    m_monitorButtons = {thermalButton, dynamicButton, dangerButton, qrCodeButton, resetMonitorButton};
+    for (auto *button : m_monitorButtons) {
         button->setEnabled(false);
         button->setToolTip(Communication::ControlProtocol::unsupportedCommandReason(QStringLiteral("thermal_monitor")));
     }
-    auto *monitorNotice = new QLabel(QStringLiteral("当前控制协议未提供检测管理接口"), monitorGroup);
-    monitorNotice->setWordWrap(true); monitorLayout->addWidget(monitorNotice,2,0,1,3);
+    m_monitorStatusLabel = new QLabel(QStringLiteral("等待连接并协商视觉监测接口…"), monitorGroup);
+    m_monitorStatusLabel->setObjectName(QStringLiteral("label_vision_monitor_status"));
+    m_monitorStatusLabel->setWordWrap(true);
+    monitorLayout->addWidget(m_monitorStatusLabel, 2, 0, 1, 3);
     monitorLayout->setColumnStretch(0, 1);
     monitorLayout->setColumnStretch(1, 1);
     monitorLayout->setColumnStretch(2, 1);
@@ -582,12 +617,13 @@ void MainWindow::setupBottomActionPanel()
 
 void MainWindow::handleMonitorCommand(const QString &label, const QString &command)
 {
-    if (!Communication::ControlProtocol::supportsSystemCommand(command)) {
+    const bool isVision = Communication::ControlProtocol::isVisionMonitorCommand(command);
+    if (!isVision && !Communication::ControlProtocol::supportsSystemCommand(command)) {
         addError(QStringLiteral("[监测] %1：%2").arg(label,Communication::ControlProtocol::unsupportedCommandReason(command))); return;
     }
     if (m_controller && m_controller->isTcpConnected()) {
         if (m_controller->sendSystemCommand(command)) addCommand(QStringLiteral("[监测] 已提交 %1，等待结果").arg(label));
-        else addError(QStringLiteral("[监测] %1 未提交，请检查会话与授权。").arg(label));
+        else addError(QStringLiteral("[监测] %1 未提交，请检查控制会话与视觉监测能力协商。").arg(label));
     } else {
         addError(QString("[监测] TCP未连接，未发送 %1").arg(label));
     }
@@ -954,14 +990,16 @@ void MainWindow::updateCarAttitude(double roll, double pitch, double yaw)
 
 void MainWindow::updateJointsData(const Communication::MotorState& motorState)
 {
-    // 更新3D视图腿部角度（关节0-3对应4条腿，位置值直接作为角度度数）
+    // 更新3D视图腿部角度（关节0-3对应4条摆臂，协议值为毫弧度，换算为角度度数）
     if (m_robotAttitudeWidget) {
+        constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
         m_robotAttitudeWidget->updateLegs(
-            motorState.joints[0].position / 10.0,
-            motorState.joints[1].position / 10.0,
-            motorState.joints[2].position / 10.0,
-            motorState.joints[3].position / 10.0
+            (motorState.joints[0].position / 1000.0) * kRadToDeg,
+            (motorState.joints[1].position / 1000.0) * kRadToDeg,
+            (motorState.joints[2].position / 1000.0) * kRadToDeg,
+            (motorState.joints[3].position / 1000.0) * kRadToDeg
         );
+        m_robotAttitudeWidget->setDataFresh(true);
     }
 
     // 添加时间戳
@@ -1515,6 +1553,46 @@ void MainWindow::onProtocolMessageReceived(const QJsonObject &message)
 
     // Full operation/notice records are persisted by the operator journal.
     if (type == "control_operation" || type == "control_notice") return;
+
+    if (type == "vision_monitor_result") {
+        const bool ok = message["ok"].toBool();
+        const QString cmd = message["command"].toString();
+        const QString msg = message["message"].toString();
+        if (ok) addCommand(QStringLiteral("[监测] %1 成功：%2").arg(cmd, msg));
+        else addError(QStringLiteral("[监测] %1 失败：%2").arg(cmd, msg));
+        return;
+    }
+
+    if (type == "vision_detection") {
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        if (nowMs - m_lastVisionLogMs >= 1000) {
+            m_lastVisionLogMs = nowMs;
+            addCommand(QStringLiteral("[视觉检测] %1 (置信度 %2%)")
+                       .arg(message["class_name"].toString())
+                       .arg(message["confidence"].toDouble() * 100.0, 0, 'f', 1));
+        }
+        return;
+    }
+
+    if (type == "obstacle_warning") {
+        const bool leftW = message["left_warn"].toBool();
+        const bool centerW = message["center_warn"].toBool();
+        const bool rightW = message["right_warn"].toBool();
+        if (leftW || centerW || rightW) {
+            QStringList dirs;
+            if (leftW) dirs << QStringLiteral("左(%1m)").arg(message["left_dist"].toDouble(), 0, 'f', 2);
+            if (centerW) dirs << QStringLiteral("中(%1m)").arg(message["center_dist"].toDouble(), 0, 'f', 2);
+            if (rightW) dirs << QStringLiteral("右(%1m)").arg(message["right_dist"].toDouble(), 0, 'f', 2);
+            const QString warnText = QStringLiteral("[避障告警] %1").arg(dirs.join(QStringLiteral(" ")));
+            statusBar()->showMessage(warnText, 2000);
+            const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+            if (nowMs - m_lastVisionLogMs >= 1000) {
+                m_lastVisionLogMs = nowMs;
+                addError(warnText);
+            }
+        }
+        return;
+    }
 
     if (type == "arm_named_targets"
         || type == "moveit_named_targets"

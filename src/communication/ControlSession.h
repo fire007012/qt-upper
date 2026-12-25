@@ -30,6 +30,7 @@ public:
     void emergencyIntent();
     void pause();
     bool command(const QString &command, QJsonObject params);
+    bool requestCameraStream(int cameraId, const QString &action);
     bool recoverRequest(const QString &requestId);
     bool canAcknowledgeUnknown(const QString &id) const;
     bool acknowledgeUnknown(const QString &id);
