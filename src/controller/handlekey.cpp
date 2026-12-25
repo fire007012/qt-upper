@@ -5,6 +5,8 @@
 
 #ifdef USE_SDL3_GAMEPAD
 #include <SDL3/SDL.h>
+#elif defined(USE_SDL2_GAMEPAD)
+#include <SDL2/SDL.h>
 #endif
 
 #ifdef Q_OS_WIN
@@ -14,7 +16,7 @@
 
 namespace {
 
-#ifdef USE_SDL3_GAMEPAD
+#if defined(USE_SDL3_GAMEPAD) || defined(USE_SDL2_GAMEPAD)
 uint8_t sdlTriggerToByte(Sint16 value)
 {
     const int clamped = qBound(0, static_cast<int>(value), 32767);
@@ -35,7 +37,7 @@ int16_t invertSdlStickAxis(Sint16 value)
 HandleKey::HandleKey(QObject *parent)
     : QObject{parent}
 {
-#ifdef USE_SDL3_GAMEPAD
+#if defined(USE_SDL3_GAMEPAD) || defined(USE_SDL2_GAMEPAD)
     initSdl();
     openFirstSdlGamepad();
 #endif
@@ -47,14 +49,14 @@ HandleKey::HandleKey(QObject *parent)
 
 HandleKey::~HandleKey()
 {
-#ifdef USE_SDL3_GAMEPAD
+#if defined(USE_SDL3_GAMEPAD) || defined(USE_SDL2_GAMEPAD)
     shutdownSdl();
 #endif
 }
 
 void HandleKey::startPolling()
 {
-#ifdef USE_SDL3_GAMEPAD
+#if defined(USE_SDL3_GAMEPAD) || defined(USE_SDL2_GAMEPAD)
     if (!m_sdlInitialized) {
         initSdl();
     }
@@ -76,7 +78,7 @@ void HandleKey::readGamepad()
     ControllerState newState = {};
     bool readOk = false;
 
-#ifdef USE_SDL3_GAMEPAD
+#if defined(USE_SDL3_GAMEPAD) || defined(USE_SDL2_GAMEPAD)
     readOk = readSdlGamepad(newState);
 #endif
 
@@ -227,6 +229,113 @@ bool HandleKey::readSdlGamepad(ControllerState &newState)
     newState.sThumbRY = invertSdlStickAxis(SDL_GetGamepadAxis(m_sdlGamepad, SDL_GAMEPAD_AXIS_RIGHTY));
     newState.bLeftTrigger = sdlTriggerToByte(SDL_GetGamepadAxis(m_sdlGamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
     newState.bRightTrigger = sdlTriggerToByte(SDL_GetGamepadAxis(m_sdlGamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+
+    return true;
+}
+#elif defined(USE_SDL2_GAMEPAD)
+bool HandleKey::initSdl()
+{
+    if (m_sdlInitialized) {
+        return true;
+    }
+
+#ifdef SDL_HINT_JOYSTICK_HIDAPI
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+#endif
+#ifdef SDL_HINT_JOYSTICK_HIDAPI_PS4
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1");
+#endif
+#ifdef SDL_HINT_JOYSTICK_HIDAPI_PS5
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
+#endif
+
+    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) {
+        qWarning() << "SDL2 gamecontroller init failed:" << SDL_GetError();
+        return false;
+    }
+
+    m_sdlInitialized = true;
+    return true;
+}
+
+void HandleKey::shutdownSdl()
+{
+    closeSdlGamepad();
+    if (m_sdlInitialized) {
+        SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+        m_sdlInitialized = false;
+    }
+}
+
+bool HandleKey::openFirstSdlGamepad()
+{
+    if (!m_sdlInitialized && !initSdl()) {
+        return false;
+    }
+    if (m_sdlController) {
+        return true;
+    }
+
+    SDL_GameControllerUpdate();
+
+    const int joystickCount = SDL_NumJoysticks();
+    for (int i = 0; i < joystickCount; ++i) {
+        if (!SDL_IsGameController(i)) {
+            continue;
+        }
+
+        m_sdlController = SDL_GameControllerOpen(i);
+        if (m_sdlController) {
+            qDebug() << "SDL2 gamepad opened:" << SDL_GameControllerName(m_sdlController);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void HandleKey::closeSdlGamepad()
+{
+    if (m_sdlController) {
+        SDL_GameControllerClose(m_sdlController);
+        m_sdlController = nullptr;
+    }
+}
+
+bool HandleKey::readSdlGamepad(ControllerState &newState)
+{
+    if (!m_sdlController && !openFirstSdlGamepad()) {
+        return false;
+    }
+
+    SDL_GameControllerUpdate();
+
+    if (!SDL_GameControllerGetAttached(m_sdlController)) {
+        closeSdlGamepad();
+        return false;
+    }
+
+    newState.buttonA = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_A) != 0;
+    newState.buttonB = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_B) != 0;
+    newState.buttonX = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_X) != 0;
+    newState.buttonY = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_Y) != 0;
+    newState.buttonStart = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_START) != 0;
+    newState.buttonBack = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_BACK) != 0;
+    newState.dpadUp = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_DPAD_UP) != 0;
+    newState.dpadDown = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_DPAD_DOWN) != 0;
+    newState.dpadLeft = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_DPAD_LEFT) != 0;
+    newState.dpadRight = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) != 0;
+    newState.leftThumb = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_LEFTSTICK) != 0;
+    newState.rightThumb = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_RIGHTSTICK) != 0;
+    newState.leftShoulder = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) != 0;
+    newState.rightShoulder = SDL_GameControllerGetButton(m_sdlController, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) != 0;
+
+    newState.sThumbLX = SDL_GameControllerGetAxis(m_sdlController, SDL_CONTROLLER_AXIS_LEFTX);
+    newState.sThumbLY = invertSdlStickAxis(SDL_GameControllerGetAxis(m_sdlController, SDL_CONTROLLER_AXIS_LEFTY));
+    newState.sThumbRX = SDL_GameControllerGetAxis(m_sdlController, SDL_CONTROLLER_AXIS_RIGHTX);
+    newState.sThumbRY = invertSdlStickAxis(SDL_GameControllerGetAxis(m_sdlController, SDL_CONTROLLER_AXIS_RIGHTY));
+    newState.bLeftTrigger = sdlTriggerToByte(SDL_GameControllerGetAxis(m_sdlController, SDL_CONTROLLER_AXIS_TRIGGERLEFT));
+    newState.bRightTrigger = sdlTriggerToByte(SDL_GameControllerGetAxis(m_sdlController, SDL_CONTROLLER_AXIS_TRIGGERRIGHT));
 
     return true;
 }

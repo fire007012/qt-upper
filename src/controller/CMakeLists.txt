@@ -30,6 +30,8 @@ set(CONTROLLER_SOURCES
     FfmpegRtspDecoder.h
     KeyboardController.cpp
     KeyboardController.h
+    OperatorInputManager.cpp
+    OperatorInputManager.h
     MotorRuntimeCarouselWidget.cpp
     MotorRuntimeCarouselWidget.h
     handlekey.cpp
@@ -74,13 +76,25 @@ target_link_libraries(controller_layer PUBLIC
     # ${OpenCV_LIBS}  # 暂时注释，避免依赖问题
 )
 
-# 优先启用vendored SDL3作为跨平台手柄后端（Linux/Windows均可支持DS4/DS5/Xbox等）
+# 优先启用vendored SDL3作为跨平台手柄后端，未提供SDL3时自动回退系统SDL2
 if(TARGET SDL3::SDL3)
     target_link_libraries(controller_layer PUBLIC SDL3::SDL3)
     target_compile_definitions(controller_layer PUBLIC USE_SDL3_GAMEPAD)
     message(STATUS "SDL3 gamepad backend enabled")
 else()
-    message(STATUS "SDL3 gamepad backend not found; using platform fallback only")
+    find_package(SDL2 QUIET)
+    if(SDL2_FOUND)
+        if(TARGET SDL2::SDL2)
+            target_link_libraries(controller_layer PUBLIC SDL2::SDL2)
+        else()
+            target_include_directories(controller_layer PUBLIC ${SDL2_INCLUDE_DIRS})
+            target_link_libraries(controller_layer PUBLIC ${SDL2_LIBRARIES})
+        endif()
+        target_compile_definitions(controller_layer PUBLIC USE_SDL2_GAMEPAD)
+        message(STATUS "SDL2 gamepad backend enabled")
+    else()
+        message(STATUS "SDL3/SDL2 gamepad backend not found; using platform fallback only")
+    endif()
 endif()
 
 # Windows平台链接XInput库（手柄驱动）

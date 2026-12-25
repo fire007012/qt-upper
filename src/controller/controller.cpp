@@ -3,6 +3,7 @@
 #include "../state/RobotStateStore.h"
 #include <QJsonArray>
 #include <QDebug>
+#include <cmath>
 
 Controller::Controller(QObject *parent)
     : QObject(parent)
@@ -308,6 +309,8 @@ void Controller::setupConnections()
                 this, &Controller::onTcpJointRuntimeStatesReceived);
         connect(m_tcpClient, &Communication::RobotTcpClient::co2DataReceived,
                 this, &Controller::onTcpCO2DataReceived);
+        connect(m_tcpClient, &Communication::RobotTcpClient::co2StatusReceived,
+                this, &Controller::onTcpCO2StatusReceived);
         connect(m_tcpClient, &Communication::RobotTcpClient::imuDataReceived,
                 this, &Controller::onTcpIMUDataReceived);
         connect(m_tcpClient, &Communication::RobotTcpClient::cameraInfoReceived,
@@ -355,6 +358,16 @@ void Controller::onTcpCO2DataReceived(float ppm)
 {
     m_stateStore->observe("co2", ppm, 3000);
     emit co2DataReceived(ppm);
+}
+
+void Controller::onTcpCO2StatusReceived(bool online, double ppm, const QString &error)
+{
+    QJsonObject value{{"online", online}, {"error", error}};
+    if (std::isfinite(ppm)) {
+        value["ppm"] = ppm;
+    }
+    m_stateStore->observe("co2", value, 6000);
+    emit co2StatusReceived(online, ppm, error);
 }
 
 void Controller::onTcpIMUDataReceived(float roll, float pitch, float yaw,

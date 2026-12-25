@@ -6,6 +6,8 @@
 
 #ifdef USE_SDL3_GAMEPAD
 typedef struct SDL_Gamepad SDL_Gamepad;
+#elif defined(USE_SDL2_GAMEPAD)
+typedef struct _SDL_GameController SDL_GameController;
 #endif
 
 struct ControllerState {
@@ -68,6 +70,14 @@ private:
     void closeSdlGamepad();
     bool readSdlGamepad(ControllerState &newState);
     SDL_Gamepad *m_sdlGamepad = nullptr;
+    bool m_sdlInitialized = false;
+#elif defined(USE_SDL2_GAMEPAD)
+    bool initSdl();
+    void shutdownSdl();
+    bool openFirstSdlGamepad();
+    void closeSdlGamepad();
+    bool readSdlGamepad(ControllerState &newState);
+    SDL_GameController *m_sdlController = nullptr;
     bool m_sdlInitialized = false;
 #endif
 

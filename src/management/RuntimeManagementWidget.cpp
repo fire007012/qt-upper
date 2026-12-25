@@ -652,7 +652,12 @@ void RuntimeManagementWidget::updateSummary()
                 const auto detail = it.value().toObject();
                 if (states[it.key()] != QJsonValue("Fault") && states[it.key()] != QJsonValue("Faulted")
                     && detail["state"] != QJsonValue(3)) continue;
-                const auto reason = detail["reason"].toString();
+                QString reason = detail["fault_reason"].toString();
+                if (reason.isEmpty()) reason = detail["reason"].toString();
+                if (reason.isEmpty()) {
+                    const auto lastOp = detail["last_operation"].toObject();
+                    if (lastOp["state"] == QJsonValue("failed")) reason = lastOp["reason"].toString();
+                }
                 if (!reason.isEmpty()) reasons << it.key() + ": " + reason;
             }
             bool fault = false;

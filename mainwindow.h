@@ -12,6 +12,7 @@
 
 #include "src/controller/controller.h"
 #include "src/controller/KeyboardController.h"
+#include "src/controller/OperatorInputManager.h"
 #include "src/controller/CameraGridWidget.h"
 #include "src/controller/ControlPanelWidget.h"
 #include "src/controller/handlekey.h"
@@ -29,12 +30,6 @@ class QTabWidget;
 class QListWidget;
 class QPushButton;
 class MotorRuntimeCarouselWidget;
-
-// 控制模式枚举
-enum class ControlMode {
-    Vehicle = 0,
-    Arm = 2
-};
 
 class MainWindow : public QMainWindow
 {
@@ -112,6 +107,7 @@ private slots:
     void onMotorStateReceived(const Communication::MotorState &state);
     void onJointRuntimeStatesReceived(const Communication::JointRuntimeStateList &states);
     void onCO2DataReceived(float ppm);
+    void onCO2StatusReceived(bool online, double ppm, const QString &error);
     void onIMUDataReceived(float roll, float pitch, float yaw, float accelX, float accelY, float accelZ);
     void onCameraInfoReceived(int cameraId, bool online, const QString &codec,
                               int width, int height, int fps, int bitrate,
@@ -132,6 +128,9 @@ private:
 
     // 键盘控制器
     KeyboardController* m_keyboardController;
+
+    // 操作者输入与控制域协调器
+    OperatorInputManager* m_inputManager = nullptr;
 
     // 摄像头网格
     CameraGridWidget* m_cameraGridWidget;
@@ -177,14 +176,6 @@ private:
     QString m_motorMode = "待机";
     int m_errorCount = 0;
     qint64 m_lastEmergencyStopMs = 0;
-
-    // 协议兼容字段；普通输入语意由下位机解析
-    ControlMode m_controlMode = ControlMode::Vehicle;
-    QStringList m_keyboardPressedKeys;
-    ControllerState m_latestGamepadState = {};
-    Communication::OperatorInputState::Source m_inputSource = Communication::OperatorInputState::Source::Keyboard;
-    bool m_gamepadConnected = false;
-    bool m_gamepadStickEmergencyHeld = false;
 
     // 定时器
     QTimer* m_statusTimer;

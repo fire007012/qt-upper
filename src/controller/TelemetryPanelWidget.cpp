@@ -4,6 +4,7 @@
 #include <QLabel>
 #include <QStringList>
 #include <QVBoxLayout>
+#include <cmath>
 
 TelemetryPanelWidget::TelemetryPanelWidget(QWidget *parent)
     : QWidget(parent)
@@ -95,6 +96,22 @@ void TelemetryPanelWidget::setCO2Value(float ppm)
     }
 
     setMetricValue("co2", QString("%1 ppm").arg(ppm, 0, 'f', 0), color);
+}
+
+void TelemetryPanelWidget::setCO2Status(bool online, double ppm, const QString &error)
+{
+    if (!online) {
+        const QString text = error.isEmpty()
+            ? QStringLiteral("离线")
+            : QStringLiteral("离线(%1)").arg(error.left(24));
+        setMetricValue("co2", text, "#b91c1c");
+        return;
+    }
+    if (std::isfinite(ppm)) {
+        setCO2Value(static_cast<float>(ppm));
+    } else {
+        setMetricValue("co2", QStringLiteral("在线(-- ppm)"), "#15803d");
+    }
 }
 
 void TelemetryPanelWidget::setMetricValue(const QString &key, const QString &value, const QString &color)

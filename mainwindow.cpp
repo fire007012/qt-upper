@@ -41,86 +41,30 @@
 #include <QSplitter>
 #include <QScrollArea>
 #include <QScreen>
-
-namespace {
-
-double normalizeStickAxis(int16_t value)
-{
-    return qBound(-1.0, static_cast<double>(value) / 32767.0, 1.0);
-}
-
-double normalizeTriggerAxis(uint8_t value)
-{
-    return qBound(0.0, static_cast<double>(value) / 255.0, 1.0);
-}
-
-Communication::GamepadInputState makeGamepadInputState(const ControllerState &state, bool connected)
-{
-    Communication::GamepadInputState gamepad;
-    gamepad.connected = connected;
-
-    gamepad.buttons.a = state.buttonA;
-    gamepad.buttons.b = state.buttonB;
-    gamepad.buttons.x = state.buttonX;
-    gamepad.buttons.y = state.buttonY;
-    gamepad.buttons.start = state.buttonStart;
-    gamepad.buttons.back = state.buttonBack;
-    gamepad.buttons.lb = state.leftShoulder;
-    gamepad.buttons.rb = state.rightShoulder;
-    gamepad.buttons.l3 = state.leftThumb;
-    gamepad.buttons.r3 = state.rightThumb;
-    gamepad.buttons.dpadUp = state.dpadUp;
-    gamepad.buttons.dpadDown = state.dpadDown;
-    gamepad.buttons.dpadLeft = state.dpadLeft;
-    gamepad.buttons.dpadRight = state.dpadRight;
-
-    gamepad.axes.leftX = connected ? normalizeStickAxis(state.sThumbLX) : 0.0;
-    gamepad.axes.leftY = connected ? normalizeStickAxis(state.sThumbLY) : 0.0;
-    gamepad.axes.rightX = connected ? normalizeStickAxis(state.sThumbRX) : 0.0;
-    gamepad.axes.rightY = connected ? normalizeStickAxis(state.sThumbRY) : 0.0;
-    gamepad.axes.lt = connected ? normalizeTriggerAxis(state.bLeftTrigger) : 0.0;
-    gamepad.axes.rt = connected ? normalizeTriggerAxis(state.bRightTrigger) : 0.0;
-
-    return gamepad;
-}
-
-QString modeNameForProtocol(ControlMode mode)
-{
-    return mode == ControlMode::Arm ? QStringLiteral("arm") : QStringLiteral("vehicle");
-}
-
-QString displayNameForControlMode(ControlMode mode)
-{
-    return mode == ControlMode::Arm ? QStringLiteral("机械臂操控") : QStringLiteral("车体运动");
-}
-
-bool parseControlMode(const QString &modeText, ControlMode *mode)
-{
-    const QString normalized = modeText.trimmed().toLower();
-    if (normalized == QStringLiteral("arm")) {
-        *mode = ControlMode::Arm;
-        return true;
-    }
-    if (normalized == QStringLiteral("vehicle") || normalized == QStringLiteral("base")) {
-        *mode = ControlMode::Vehicle;
-        return true;
-    }
-    return false;
-}
-
-} // namespace
+#include <cmath>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow)
     , m_controller(nullptr)
     , m_keyboardController(nullptr)
+    , m_inputManager(new OperatorInputManager(this))
     , m_cameraGridWidget(nullptr)
     , m_telemetryPanel(nullptr)
     , m_controlPanel(nullptr)
     , m_handleKey(nullptr)
 {
     ui->setupUi(this);
+
+    connect(m_inputManager, &OperatorInputManager::controlModeChanged,
+            this, &MainWindow::applyControlMode);
+    connect(m_inputManager, &OperatorInputManager::emergencyStopTriggered,
+            this, [this](const QString &source) {
+        if (source == QStringLiteral("gamepad_l3_r3")) {
+            addCommand("[手柄] L3+R3 急停!");
+        }
+        triggerEmergencyStop(source);
+    });
 
     // 设置窗口属性
     setWindowTitle("上位机v2");
@@ -184,8 +128,9 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(inputSource, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this, keyboardFocus](int index) {
-        m_inputSource = index == 0 ? Communication::OperatorInputState::Source::Keyboard
-                                 : Communication::OperatorInputState::Source::Gamepad;
+        m_inputManager->setInputSource(index == 0
+            ? Communication::OperatorInputState::Source::Keyboard
+            : Communication::OperatorInputState::Source::Gamepad);
         m_controller->setOperatorControlEnabled(false);
         m_keyboardController->clearPressedKeys();
         m_controlPanel->setKeyboardSource(index == 0);
@@ -243,7 +188,8 @@ MainWindow::MainWindow(QWidget *parent)
         const auto diagnostics = m_controller->controlDiagnostics();
         runtimeWidget->setControlDiagnostics(diagnostics);
         const auto actual = diagnostics["server"].toObject();
-        if (m_controlPanel) m_controlPanel->setKeyboardContext(modeNameForProtocol(m_controlMode),
+        if (m_controlPanel) m_controlPanel->setKeyboardContext(
+            OperatorInputManager::modeNameForProtocol(m_inputManager->controlMode()),
             diagnostics["selected_presets"].toArray(), diagnostics["negotiated"].toBool() && diagnostics["motion_presets_supported"].toBool());
         const auto globalStop = actual["global_stop"].toObject();
         ui->btn_clear_emergency->setEnabled(diagnostics["global_stop_supported"].toBool() && diagnostics["ready"].toBool()
@@ -399,7 +345,7 @@ void MainWindow::setupController()
         addCommand(enabled ? QStringLiteral("[授权] 已允许生命周期/模式操作；运动仍需单独授权。") : QStringLiteral("[授权] 操作授权已撤销。"));
     });
     connect(m_controller, &Controller::inputSampleRequested, this, [this] {
-        if (m_handleKey) m_latestGamepadState = m_handleKey->sampleNow();
+        if (m_handleKey) m_inputManager->setLatestGamepadSample(m_handleKey->sampleNow());
         sendOperatorInputSnapshot();
     }, Qt::QueuedConnection);
     connect(m_controller, &Controller::inputResetRequested, this, [this] {
@@ -421,6 +367,7 @@ void MainWindow::setupController()
     connect(m_controller, &Controller::motorStateReceived, this, &MainWindow::onMotorStateReceived);
     connect(m_controller, &Controller::jointRuntimeStatesReceived, this, &MainWindow::onJointRuntimeStatesReceived);
     connect(m_controller, &Controller::co2DataReceived, this, &MainWindow::onCO2DataReceived);
+    connect(m_controller, &Controller::co2StatusReceived, this, &MainWindow::onCO2StatusReceived);
     connect(m_controller, &Controller::imuDataReceived, this, &MainWindow::onIMUDataReceived);
     connect(m_controller, &Controller::cameraInfoReceived, this, &MainWindow::onCameraInfoReceived);
     connect(m_controller, &Controller::protocolMessageReceived, this, &MainWindow::onProtocolMessageReceived);
@@ -767,7 +714,7 @@ void MainWindow::setupKeyboardController()
     connect(m_keyboardController, &KeyboardController::captureStateChanged, this, [this](bool active) {
         if (m_controlPanel) m_controlPanel->setKeyboardCaptureActive(active);
         if (!active && m_controller) m_controller->setOperatorControlEnabled(false);
-        if (!active && m_inputSource == Communication::OperatorInputState::Source::Keyboard)
+        if (!active && m_inputManager->inputSource() == Communication::OperatorInputState::Source::Keyboard)
             statusBar()->showMessage(QStringLiteral("键盘输入暂停：正在编辑或切换窗口；完成后点击“返回键盘控制”，归中并重新授权。"), 5000);
     });
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
@@ -779,8 +726,7 @@ void MainWindow::setupKeyboardController()
     connect(m_keyboardController, &KeyboardController::operatorInputChanged,
             this, [this](const QStringList &pressedKeys) {
         static qint64 lastLogTime = 0;
-        const bool changed = (pressedKeys != m_keyboardPressedKeys);
-        m_keyboardPressedKeys = pressedKeys;
+        const bool changed = m_inputManager->updateKeyboardKeys(pressedKeys);
         if (m_controlPanel) m_controlPanel->setKeyboardKeys(pressedKeys);
 
         if (changed) {
@@ -814,11 +760,7 @@ void MainWindow::setupHandleKey()
             this, &MainWindow::onGamepadStateReceived);
     connect(m_handleKey, &HandleKey::connectionChanged,
             this, [this](bool connected) {
-        m_gamepadConnected = connected;
-        if (!connected) {
-            m_latestGamepadState = {};
-            m_gamepadStickEmergencyHeld = false;
-        }
+        m_inputManager->setGamepadConnected(connected);
         updateGamepadDisplay();
         if (connected) {
             addCommand("[手柄] 手柄已连接");
@@ -872,9 +814,8 @@ void MainWindow::updateConnectionStatus(bool connected)
     m_isConnected = connected;
     m_lastOperatorInputStatus.clear();
     if (!connected) {
-        m_keyboardPressedKeys.clear();
+        m_inputManager->clear();
         if (m_keyboardController) m_keyboardController->clearPressedKeys();
-        m_latestGamepadState = {};
     }
     updateConnectionDisplay();
 
@@ -1127,16 +1068,17 @@ void MainWindow::on_action_reset_layout_triggered()
     updateGamepadDisplay();
     updateBandwidthAndPacketLoss();
 
+    const QString modeText = OperatorInputManager::displayNameForControlMode(m_inputManager->controlMode());
     ui->label_fps_value->setText(QString::number(m_currentFPS) + " FPS");
-    ui->label_mode_value->setText(displayNameForControlMode(m_controlMode));
+    ui->label_mode_value->setText(modeText);
     ui->label_error_count->setText(QString("错误: %1").arg(m_errorCount));
     if (m_telemetryPanel) {
         m_telemetryPanel->setFps(m_currentFPS);
-        m_telemetryPanel->setModeText(displayNameForControlMode(m_controlMode));
+        m_telemetryPanel->setModeText(modeText);
         m_telemetryPanel->setErrorCount(m_errorCount);
     }
     if (m_controlPanel) {
-        m_controlPanel->setModeText(displayNameForControlMode(m_controlMode));
+        m_controlPanel->setModeText(modeText);
     }
 
     update();
@@ -1239,8 +1181,7 @@ void MainWindow::on_btn_clear_emergency_clicked()
 
 void MainWindow::clearOperatorInputSnapshot()
 {
-    m_keyboardPressedKeys.clear();
-    m_latestGamepadState = {};
+    m_inputManager->clear();
 }
 
 void MainWindow::triggerEmergencyStop(const QString &source)
@@ -1301,18 +1242,7 @@ void MainWindow::toggleGamepadConnection()
 
 void MainWindow::updateSystemStatus()
 {
-    // 模拟系统状态更新
-    // TODO: 实现真实的CPU/GPU监控
-    static int counter = 0;
-    counter++;
-
-    // 模拟FPS变化
-    if (counter % 3 == 0 && m_isConnected) {
-        int simulatedFPS = 25 + (counter % 10);
-        updateFPS(simulatedFPS);
-    }
-
-    // 每秒更新带宽压力与丢包概率
+    // 每秒更新带宽压力与丢包概率；不再伪造 FPS 数值
     updateBandwidthAndPacketLoss();
 }
 
@@ -1361,14 +1291,9 @@ void MainWindow::sendOperatorInputSnapshot()
         return;
     }
 
-    Communication::OperatorInputState inputState;
-    inputState.mode = modeNameForProtocol(m_controlMode);
-    inputState.ttlMs = 300;
-    inputState.source = m_inputSource;
-    inputState.keyboard.pressedKeys = m_keyboardController ? m_keyboardController->currentKeys() : QStringList{};
-    inputState.gamepad = makeGamepadInputState(m_latestGamepadState, m_handleKey && m_handleKey->isConnected());
-
-    m_controller->sendOperatorInput(inputState);
+    const QStringList liveKeys = m_keyboardController ? m_keyboardController->currentKeys() : QStringList{};
+    const bool gamepadConnected = m_handleKey && m_handleKey->isConnected();
+    m_controller->sendOperatorInput(m_inputManager->buildSnapshot(liveKeys, gamepadConnected));
 }
 
 void MainWindow::formatAndAddCommand(const QString& command)
@@ -1427,13 +1352,13 @@ QString MainWindow::getCurrentTimestamp() const
 
 void MainWindow::applyControlMode(ControlMode mode)
 {
-    m_controlMode = mode;
-    const QString modeText = displayNameForControlMode(mode);
+    m_inputManager->setControlMode(mode);
+    const QString modeText = OperatorInputManager::displayNameForControlMode(mode);
     ui->label_mode_value->setText(modeText);
     if (m_controlPanel) {
         m_controlPanel->setModeText(modeText);
         const auto diagnostics = m_controller->controlDiagnostics();
-        m_controlPanel->setKeyboardContext(modeNameForProtocol(mode), diagnostics["selected_presets"].toArray(),
+        m_controlPanel->setKeyboardContext(OperatorInputManager::modeNameForProtocol(mode), diagnostics["selected_presets"].toArray(),
             diagnostics["negotiated"].toBool() && diagnostics["motion_presets_supported"].toBool());
     }
     if (m_telemetryPanel) {
@@ -1514,6 +1439,30 @@ void MainWindow::onCO2DataReceived(float ppm)
     }
 }
 
+void MainWindow::onCO2StatusReceived(bool online, double ppm, const QString &error)
+{
+    if (!online) {
+        const QString text = error.isEmpty()
+            ? QStringLiteral("离线")
+            : QStringLiteral("离线(%1)").arg(error.left(24));
+        ui->label_co2_value->setText(text);
+        ui->label_co2_value->setStyleSheet(
+            QStringLiteral("color: white; background: #b91c1c; border: 1px solid #b91c1c; "
+                           "border-radius: 10px; padding: 4px 12px; font-size: 15px; font-weight: 800;"));
+    } else if (std::isfinite(ppm)) {
+        onCO2DataReceived(static_cast<float>(ppm));
+    } else {
+        ui->label_co2_value->setText(QStringLiteral("在线(-- ppm)"));
+        ui->label_co2_value->setStyleSheet(
+            QStringLiteral("color: white; background: #15803d; border: 1px solid #15803d; "
+                           "border-radius: 10px; padding: 4px 12px; font-size: 15px; font-weight: 800;"));
+    }
+
+    if (m_telemetryPanel) {
+        m_telemetryPanel->setCO2Status(online, ppm, error);
+    }
+}
+
 void MainWindow::onIMUDataReceived(float roll, float pitch, float yaw,
                                     float accelX, float accelY, float accelZ)
 {
@@ -1554,6 +1503,10 @@ void MainWindow::onProtocolMessageReceived(const QJsonObject &message)
 
     if (type == "control_status") {
         const auto status = message["status"].toObject();
+        const QString serverMode = status["control_mode"].toString();
+        if (!serverMode.isEmpty()) {
+            m_inputManager->syncControlModeFromProtocol(serverMode);
+        }
         if (m_controlPermissionLabel) m_controlPermissionLabel->setText(QStringLiteral("运行许可：%1；桥接急停：%2")
             .arg(status["motion_permitted"].toBool() ? QStringLiteral("允许") : QStringLiteral("禁止"),
                  status["emergency_active"].toBool() ? QStringLiteral("锁存") : QStringLiteral("已清除")));
@@ -1575,10 +1528,7 @@ void MainWindow::onProtocolMessageReceived(const QJsonObject &message)
         const QJsonObject emergency = message["emergency"].toObject();
         const QJsonObject motor = message["motor"].toObject();
         const QJsonObject lastError = message["last_error"].toObject();
-        ControlMode snapshotMode = m_controlMode;
-        if (parseControlMode(message["control_mode"].toString(), &snapshotMode)) {
-            applyControlMode(snapshotMode);
-        }
+        m_inputManager->syncControlModeFromProtocol(message["control_mode"].toString());
         addCommand(QString("[同步] system_snapshot seq=%1 mode=%2 emergency=%3 motor=%4/%5 last_error=%6:%7")
                    .arg(message["seq"].toVariant().toLongLong())
                    .arg(message["control_mode"].toString("unknown"))
@@ -1591,10 +1541,7 @@ void MainWindow::onProtocolMessageReceived(const QJsonObject &message)
     }
 
     if (type == "system_status") {
-        ControlMode statusMode = m_controlMode;
-        if (parseControlMode(message["control_mode"].toString(), &statusMode)) {
-            applyControlMode(statusMode);
-        }
+        m_inputManager->syncControlModeFromProtocol(message["control_mode"].toString());
         if (message.contains("targets")
             || message.contains("named_targets")
             || message.contains("poses")
@@ -1632,9 +1579,6 @@ void MainWindow::onProtocolMessageReceived(const QJsonObject &message)
 
 void MainWindow::onGamepadStateReceived(const ControllerState &state)
 {
-    m_latestGamepadState = state;
-    m_gamepadConnected = true;
-
     // === 1. 更新 GamepadDisplayWidget 显示 ===
     if (m_controlPanel) {
         // 摇杆归一化到 -1.0 ~ 1.0
@@ -1663,15 +1607,8 @@ void MainWindow::onGamepadStateReceived(const ControllerState &state)
         else m_controlPanel->updateGamepadButton("--", false);
     }
 
-    const bool stickEmergencyPressed = state.leftThumb && state.rightThumb;
-    if (stickEmergencyPressed && !m_gamepadStickEmergencyHeld) {
-        m_gamepadStickEmergencyHeld = true;
-        addCommand("[手柄] L3+R3 急停!");
-        triggerEmergencyStop(QStringLiteral("gamepad_l3_r3"));
+    if (m_inputManager->updateGamepadState(state, true)) {
         return;
-    }
-    if (!stickEmergencyPressed) {
-        m_gamepadStickEmergencyHeld = false;
     }
 
     sendOperatorInputSnapshot();

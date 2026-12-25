@@ -88,7 +88,8 @@ QString ControlSession::send(const QString &type, QJsonObject fields, bool fresh
     Pending pending; pending.type = type; pending.sentAt = now(); pending.epoch = m_epoch; pending.physicalNeutral = neutral;
     pending.authorizationGeneration = m_authorizationGeneration;
     pending.operationId = fields["operation_id"].toString();
-    pending.deadline = now() + (type == "operator_input" || type == "freshness_request" ? 300 : 1000);
+    pending.deadline = now() + (type == "operator_input" || type == "freshness_request" ? 300
+        : type == "control_status" ? 600 : 1000);
     fields["type"] = type; fields["protocol_version"] = 2; fields["request_id"] = id;
     if (type != "control_hello") { fields["session_id"] = m_session; fields["epoch"] = m_epoch; }
     if (fresh) {
@@ -147,7 +148,7 @@ void ControlSession::poll()
         expireRequest(id, m_pending.take(id));
     }
     expireValidity();
-    if ((m_lastFresh >= 0 && time - m_lastFresh >= 1500) || (m_lastStatus >= 0 && time - m_lastStatus >= 1000)) {
+    if ((m_lastFresh >= 0 && time - m_lastFresh >= 1500) || (m_lastStatus >= 0 && time - m_lastStatus >= 1500)) {
         fail(QStringLiteral("控制租约/实际状态查询失效，正在建立新会话。")); return;
     }
     if (m_lastStatus < 0 && time - m_started >= 1500) {
@@ -226,7 +227,17 @@ bool ControlSession::clearEmergency()
     return !send("clear_emergency", {}, true).isEmpty();
 }
 void ControlSession::emergencyIntent() { m_stopIntent = true; m_speedTarget = 0; m_flow = false; m_flowPhase = "急停：全车停止，需显式重新启动"; m_emergency = true; revoke("EMERGENCY_ACTIVE"); }
-void ControlSession::pause() { if (m_active) fail(QStringLiteral("已暂停控制，正在获取新的未授权会话。")); }
+void ControlSession::pause()
+{
+    if (!m_active || !negotiated()) return;
+    if (!m_motionAuthorized && !m_operationsAuthorized) return;
+    revoke("OPERATOR_PAUSED", false);
+    if (m_role == "control" && tokenValid() && !pendingType("pause_authorization")) {
+        send("pause_authorization", {}, true);
+    } else {
+        m_nextFresh = m_nextStatus = 0;
+    }
+}
 bool ControlSession::validPresets(const QJsonArray &presets)
 {
     if (presets.isEmpty()) return false;
@@ -746,6 +757,10 @@ void ControlSession::receive(const QJsonObject &message)
             if (request.type == "authorize") { m_motionAuthorized = true; emit motionAuthorizationChanged(true); }
             else { m_operationsAuthorized = true; emit operationsAuthorizationChanged(true); }
         }
+    } else if (request.type == "pause_authorization") {
+        valid = result["authorized"] == QJsonValue(false) && result["operations_authorized"] == QJsonValue(false)
+            && acceptToken(result, request);
+        if (valid) { m_nextStatus = 0; }
     } else if (request.type == "clear_emergency") {
         valid = result["emergency_active"] == QJsonValue(false) && result["authorized"] == QJsonValue(false);
         if (m_capabilities.contains("latched_global_stop_v1")) valid &= result["runtime_release_required"] == QJsonValue(true);

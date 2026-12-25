@@ -106,6 +106,7 @@ signals:
     void motorStateReceived(const Communication::MotorState &state);
     void jointRuntimeStatesReceived(const Communication::JointRuntimeStateList &states);
     void co2DataReceived(float ppm);
+    void co2StatusReceived(bool online, double ppm, const QString &error);
     void imuDataReceived(float roll, float pitch, float yaw,
                          float accelX, float accelY, float accelZ);
     void cameraInfoReceived(int cameraId, bool online, const QString &codec,
@@ -125,6 +126,7 @@ private slots:
     void onTcpMotorStateReceived(const Communication::MotorState &state);
     void onTcpJointRuntimeStatesReceived(const Communication::JointRuntimeStateList &states);
     void onTcpCO2DataReceived(float ppm);
+    void onTcpCO2StatusReceived(bool online, double ppm, const QString &error);
     void onTcpIMUDataReceived(float roll, float pitch, float yaw,
                               float accelX, float accelY, float accelZ);
     void onTcpCameraInfoReceived(int cameraId, const QString &rtspUrl, bool online,

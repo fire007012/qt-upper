@@ -22,6 +22,7 @@ public:
     void setGamepadConnected(bool connected);
     void setErrorCount(int count);
     void setCO2Value(float ppm);
+    void setCO2Status(bool online, double ppm, const QString &error);
     void setCO2Stale() { setMetricValue(QStringLiteral("co2"), QStringLiteral("未知/过期"), QStringLiteral("#64748b")); }
 
 private:
